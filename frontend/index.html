@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JARVIS — Personal AI Calling Assistant</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="pulse-dot" id="health-dot"></div>
+      <div>
+        <h1>JARVIS</h1>
+        <span class="subtitle">Personal AI Calling Assistant • IST (Asia/Kolkata)</span>
+      </div>
+    </div>
+    <div class="auth-bar">
+      <input type="password" id="api-token" placeholder="Enter JARVIS_API_TOKEN from .env" onkeydown="if(event.key==='Enter') saveToken()" />
+      <button class="btn btn-primary" id="connect-btn" onclick="saveToken()">Connect</button>
+      <button class="btn btn-secondary hidden" id="disconnect-btn" onclick="logout()">Disconnect</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="auth-banner" class="auth-banner hidden">
+      <strong>Authentication Required:</strong> Paste your <code>JARVIS_API_TOKEN</code> from <code>.env</code> into the top-right box and click <strong>Connect</strong> to authenticate dashboard requests.
+    </div>
+    <!-- Status Cards -->
+    <section class="status-grid" id="status-cards">
+      <div class="card stat-card"><span class="label">LLM (Groq)</span><strong id="stat-llm">—</strong></div>
+      <div class="card stat-card"><span class="label">Telephony</span><strong id="stat-telephony">—</strong></div>
+      <div class="card stat-card"><span class="label">STT / TTS</span><strong id="stat-voice">—</strong></div>
+      <div class="card stat-card"><span class="label">Call Consent</span><strong id="stat-consent">—</strong></div>
+      <div class="card stat-card"><span class="label">Pending Tasks</span><strong id="stat-tasks">0</strong></div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs">
+      <button class="tab active" onclick="switchTab('tasks', this)">Tasks & Schedules</button>
+      <button class="tab" onclick="switchTab('voice', this)">Voice Simulator</button>
+      <button class="tab" onclick="switchTab('calls', this)">Call History</button>
+      <button class="tab" onclick="switchTab('confirmations', this)">Confirmations</button>
+      <button class="tab" onclick="switchTab('settings', this)">Settings & Consent</button>
+    </nav>
+
+    <!-- Tasks Tab -->
+    <section id="tab-tasks" class="tab-panel active">
+      <div class="card">
+        <h2>Create Task (Tamil / English / Tanglish)</h2>
+        <div class="nl-form">
+          <input type="text" id="nl-input" placeholder='e.g. "Naalaiku morning 9 AM ku electricity bill pay panna remind pannu"' />
+          <input type="date" id="nl-date" title="Reminder date (IST, defaults to today if time is entered)" style="flex: 0 0 155px;" />
+          <input type="text" id="nl-time" placeholder="Time (8:20 PM / 20:20)" title="12-hour (8:20 PM) or 24-hour (20:20) time in IST" style="flex: 0 0 175px;" />
+          <button class="btn btn-primary" onclick="createNLTask()">Add Task</button>
+        </div>
+        <div class="examples">
+          <button class="chip" onclick="fillNL('Naalaiku morning 9 AM ku doctor appointment remind pannu')">Tanglish: Naalaiku 9 AM</button>
+          <button class="chip" onclick="fillNL('நாளை காலை 8 மணிக்கு மருந்து சாப்பிட நினைவூட்டு')">Tamil: நாளை காலை 8 மணி</button>
+          <button class="chip" onclick="fillNL('Call Ramesh tomorrow at 5 PM IST')">English: Tomorrow 5 PM</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Tasks & Reminders</h2>
+          <button class="btn btn-secondary" onclick="loadTasks()">Refresh</button>
+        </div>
+        <div id="tasks-list" class="list"></div>
+      </div>
+    </section>
+
+    <!-- Voice Simulator Tab -->
+    <section id="tab-voice" class="tab-panel">
+      <div class="card">
+        <h2>Two-Way Spoken Turn Simulator (Tamil / English / Tanglish)</h2>
+        <p class="muted">Test how JARVIS understands spoken responses, rescheduling, cancellations, and confirmation gates.</p>
+        <div class="form-grid">
+          <select id="sim-task-id"><option value="">No active task</option></select>
+          <input type="text" id="sim-utterance" placeholder='e.g. "30 minutes apram call pannu" or "Done mudichiten"' />
+          <button class="btn btn-primary" onclick="simulateTurn()">Send Spoken Turn</button>
+        </div>
+        <div id="sim-output" class="sim-box hidden"></div>
+      </div>
+    </section>
+
+    <!-- Call History Tab -->
+    <section id="tab-calls" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>Call History</h2>
+          <div class="item-actions">
+            <button class="btn btn-primary" onclick="runTestCall()">Test Call (AgentRing)</button>
+            <button class="btn btn-secondary" onclick="loadCalls()">Refresh</button>
+          </div>
+        </div>
+        <div id="test-call-result" class="sim-box hidden" style="margin-bottom: 14px;"></div>
+        <div id="calls-list" class="list"></div>
+      </div>
+    </section>
+
+    <!-- Confirmations Tab -->
+    <section id="tab-confirmations" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>Explicit Confirmation Queue</h2>
+          <button class="btn btn-secondary" onclick="loadConfirmations()">Refresh</button>
+        </div>
+        <p class="muted">Bookings, purchases, payments, and external commitments require explicit approval here or by voice.</p>
+        <div id="confirmations-list" class="list"></div>
+      </div>
+    </section>
+
+    <!-- Settings Tab -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="card">
+        <h2>User Preferences, Consent & Guardrails</h2>
+        <form id="settings-form" class="settings-grid" onsubmit="saveSettings(event)">
+          <label>Name <input type="text" id="set-name" /></label>
+          <label>Mobile (+91...) <input type="text" id="set-phone" /></label>
+          <label>Preferred Language
+            <select id="set-lang">
+              <option value="tanglish">Tanglish</option>
+              <option value="tamil">Tamil</option>
+              <option value="english">English</option>
+            </select>
+          </label>
+          <label>Timezone <input type="text" id="set-tz" value="Asia/Kolkata" /></label>
+          <label>Quiet Hours Start <input type="time" id="set-qstart" /></label>
+          <label>Quiet Hours End <input type="time" id="set-qend" /></label>
+          <label>Max Calls / Day <input type="number" id="set-maxcalls" min="1" max="50" /></label>
+          <label>Min Interval (min) <input type="number" id="set-interval" min="0" max="1440" /></label>
+          <label>STT Provider
+            <select id="set-stt">
+              <option value="sarvam">Sarvam AI</option>
+              <option value="deepgram">Deepgram</option>
+              <option value="groq_whisper">Groq Whisper</option>
+              <option value="mock">Mock</option>
+            </select>
+          </label>
+          <label>TTS Provider
+            <select id="set-tts">
+              <option value="sarvam">Sarvam AI</option>
+              <option value="elevenlabs">ElevenLabs</option>
+              <option value="cartesia">Cartesia</option>
+              <option value="mock">Mock</option>
+            </select>
+          </label>
+          <label class="checkbox-label"><input type="checkbox" id="set-consent" /> Enable Outbound Call Consent</label>
+          <label class="checkbox-label"><input type="checkbox" id="set-quiet" /> Enforce Quiet Hours</label>
+          <label class="checkbox-label"><input type="checkbox" id="set-cal" /> Enable Calendar Tool</label>
+          <label class="checkbox-label"><input type="checkbox" id="set-email" /> Enable Email Tool</label>
+          <div class="full-row">
+            <button type="submit" class="btn btn-primary">Save Settings</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js?v=3"></script>
+</body>
+</html>
