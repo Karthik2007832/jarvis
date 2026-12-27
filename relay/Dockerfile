@@ -24,4 +24,4 @@ COPY --chown=root:root package.json ./
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
-CMD ["node", "--disable-warning=ExperimentalWarning", "dist/main.js"]
+CMD ["sh", "-c", "if [ -n \"$FCM_SERVICE_ACCOUNT_JSON\" ] && [ -n \"$FCM_GOOGLE_SERVICES_JSON\" ]; then printf '%s' \"$FCM_SERVICE_ACCOUNT_JSON\" > /tmp/fcm-sa.json; printf '%s' \"$FCM_GOOGLE_SERVICES_JSON\" > /tmp/google-services.json; export FCM_SERVICE_ACCOUNT_FILE=/tmp/fcm-sa.json FCM_GOOGLE_SERVICES_FILE=/tmp/google-services.json; fi; exec node --disable-warning=ExperimentalWarning dist/main.js"]
