@@ -11,7 +11,7 @@ from database.models import ConfirmationRequest, Reminder, Task, UserPreference
 from services.ai_brain import AIBrain, ConversationDecision
 from services.guardrails import log_audit
 from services.scheduler import get_scheduler
-from services.timezone_utils import parse_date_time_ist, to_ist
+from services.timezone_utils import now_ist, parse_date_time_ist, to_ist
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +137,167 @@ class VoiceSessionHandler:
         db.commit()
         log_audit(db, "task_cancelled_voice", "voice_agent", {"task_id": task.id})
         return {"success": True, "task_id": task.id, "title": task.title, "status": task.status}
+
+    def create_task(
+        self,
+        db: Session,
+        title: str,
+        due_date: str | None = None,
+        due_time: str | None = None,
+        description: str | None = None,
+        timezone_name: str | None = None,
+        language: str | None = None,
+    ) -> dict:
+        """Create a real task + reminder in DB and register it with APScheduler."""
+        clean_title = (title or "").strip()
+        if not clean_title:
+            return {"success": False, "error": "Task title is required."}
+        if not due_date or not str(due_date).strip():
+            return {"success": False, "error": "due_date is required. Ask the user which date (e.g. today or tomorrow)."}
+        if not due_time or not str(due_time).strip():
+            return {"success": False, "error": "due_time is required. Ask the user what time they want the reminder."}
+
+        pref = db.query(UserPreference).first()
+        tz_name = (timezone_name or (pref.timezone if pref else None) or "Asia/Kolkata").strip() or "Asia/Kolkata"
+        lang = (language or (pref.preferred_language if pref else None) or "tanglish").strip()
+
+        ref_ist = now_ist(tz_name)
+        raw_date = str(due_date).strip().lower()
+        if raw_date in ("today", "inniku", "iniku", "indru"):
+            resolved_date = ref_ist.strftime("%Y-%m-%d")
+        elif raw_date in ("tomorrow", "naalaiku", "nalaiku", "nalai"):
+            resolved_date = (ref_ist + timedelta(days=1)).strftime("%Y-%m-%d")
+        else:
+            resolved_date = str(due_date).strip()
+
+        try:
+            due_utc = parse_date_time_ist(resolved_date, str(due_time).strip(), tz_name, reference_ist=ref_ist, strict=True)
+        except ValueError as exc:
+            return {"success": False, "error": f"Invalid date or time: {exc}"}
+
+        if due_utc is None:
+            return {"success": False, "error": "Could not parse due_date and due_time."}
+        if due_utc <= datetime.now(timezone.utc):
+            return {
+                "success": False,
+                "error": "Scheduled time is in the past. Ask the user if they meant a later time or tomorrow.",
+            }
+
+        task = Task(
+            title=clean_title,
+            description=(description or "").strip() or None,
+            raw_input=clean_title,
+            language=lang,
+            due_at=due_utc,
+            timezone=tz_name,
+            status="pending",
+            priority="normal",
+        )
+        db.add(task)
+        db.commit()
+        db.refresh(task)
+
+        rem = Reminder(task_id=task.id, scheduled_at=due_utc, status="scheduled")
+        db.add(rem)
+        db.commit()
+        db.refresh(rem)
+
+        scheduler = get_scheduler()
+        job_id = scheduler.schedule_reminder(rem)
+        if (scheduler._started or scheduler.scheduler.running) and scheduler.scheduler.get_job(job_id) is None:
+            return {
+                "success": False,
+                "error": f"Task saved, but scheduler failed to register job {job_id}.",
+            }
+
+        ist_str = to_ist(due_utc, tz_name).strftime("%Y-%m-%d %I:%M %p IST")
+        log_audit(
+            db,
+            "task_created_voice",
+            "voice_agent",
+            {"task_id": task.id, "title": task.title, "ist": ist_str, "job_id": job_id},
+        )
+        return {
+            "success": True,
+            "task_id": task.id,
+            "title": task.title,
+            "description": task.description,
+            "status": task.status,
+            "scheduled_at_ist": ist_str,
+            "scheduled_at_utc": due_utc.isoformat(),
+            "timezone": tz_name,
+            "reminder_id": rem.id,
+            "job_id": job_id,
+        }
+
+    def get_tasks(
+        self,
+        db: Session,
+        filter_type: str = "upcoming",
+        timezone_name: str | None = None,
+    ) -> dict:
+        """Retrieve actual tasks from DB filtered by today, tomorrow, upcoming, pending, or completed."""
+        pref = db.query(UserPreference).first()
+        tz_name = (timezone_name or (pref.timezone if pref else None) or "Asia/Kolkata").strip() or "Asia/Kolkata"
+        now_utc = datetime.now(timezone.utc)
+        today_ist = now_ist(tz_name).date()
+        tomorrow_ist = today_ist + timedelta(days=1)
+        f = (filter_type or "upcoming").strip().lower()
+
+        rows = db.query(Task).order_by(Task.due_at.asc().nullslast(), Task.id.desc()).all()
+        matched: list[dict] = []
+        for t in rows:
+            due_utc = t.due_at
+            if due_utc is not None and due_utc.tzinfo is None:
+                due_utc = due_utc.replace(tzinfo=timezone.utc)
+            due_ist = to_ist(due_utc, tz_name) if due_utc is not None else None
+
+            if f == "today":
+                if t.status in ("completed", "cancelled") or due_ist is None or due_ist.date() != today_ist:
+                    continue
+            elif f == "tomorrow":
+                if t.status in ("completed", "cancelled") or due_ist is None or due_ist.date() != tomorrow_ist:
+                    continue
+            elif f == "upcoming":
+                if t.status not in ("pending", "postponed"):
+                    continue
+                if due_utc is not None and due_utc < now_utc:
+                    continue
+            elif f == "pending":
+                if t.status not in ("pending", "postponed"):
+                    continue
+            elif f == "completed":
+                if t.status != "completed":
+                    continue
+            elif f != "all":
+                return {"success": False, "error": f"Unsupported filter_type '{filter_type}'. Use today, tomorrow, upcoming, pending, completed, or all."}
+
+            matched.append(
+                {
+                    "task_id": t.id,
+                    "title": t.title,
+                    "description": t.description,
+                    "status": t.status,
+                    "scheduled_at_ist": due_ist.strftime("%Y-%m-%d %I:%M %p IST") if due_ist else None,
+                    "timezone": t.timezone,
+                }
+            )
+
+        return {"success": True, "filter": f, "count": len(matched), "tasks": matched}
+
+    def delete_task(self, db: Session, task_id: int) -> dict:
+        """Delete a task from DB and cancel any pending scheduler jobs."""
+        task = db.query(Task).filter(Task.id == task_id).first()
+        if not task:
+            return {"success": False, "error": f"Task #{task_id} not found."}
+        title = task.title
+        scheduler = get_scheduler()
+        for rem in task.reminders:
+            scheduler.cancel_reminder_job(rem.id)
+        db.delete(task)
+        db.commit()
+        log_audit(db, "task_deleted_voice", "voice_agent", {"task_id": task_id, "title": title})
+        return {"success": True, "task_id": task_id, "title": title, "deleted": True}
 
     def handle_spoken_turn(
         self,

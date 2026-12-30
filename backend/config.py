@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     agentring_api_key: Optional[str] = None
     gemini_api_key: Optional[str] = None
     agentring_voice_provider: str = "gemini"
+    agentring_voice_name: str = "Aoede"
     agentring_cli_path: str = "agentring"
     agentring_call_timeout_seconds: int = 60
     public_base_url: str = "http://localhost:8000"

@@ -13,6 +13,52 @@ router = APIRouter(tags=["mcp"])
 
 MCP_TOOLS = [
     {
+        "name": "create_task",
+        "description": (
+            "Create a real task and scheduled reminder in the JARVIS database and scheduler. "
+            "Always confirm both due_date and due_time with the user before calling—never guess missing dates or times. "
+            "Default timezone is Asia/Kolkata (IST). Only report success if this tool returns success=true."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Short, clear task title (e.g. 'Go to the gym', 'Take Omega tablet')."},
+                "description": {"type": "string", "description": "Optional extra details for the task."},
+                "due_date": {
+                    "type": "string",
+                    "description": "Date in YYYY-MM-DD format, or 'today'/'tomorrow' in Asia/Kolkata.",
+                },
+                "due_time": {
+                    "type": "string",
+                    "description": "Time in 12-hour or 24-hour format (e.g. '6:00 PM', '20:30', '8:30 PM').",
+                },
+                "timezone": {
+                    "type": "string",
+                    "description": "IANA timezone name, defaults to 'Asia/Kolkata'.",
+                },
+            },
+            "required": ["title", "due_date", "due_time"],
+        },
+    },
+    {
+        "name": "get_tasks",
+        "description": (
+            "Retrieve actual tasks and reminders from the JARVIS database. "
+            "Supports filter_type: 'today', 'tomorrow', 'upcoming', 'pending', 'completed', or 'all'."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filter_type": {
+                    "type": "string",
+                    "enum": ["today", "tomorrow", "upcoming", "pending", "completed", "all"],
+                    "description": "Which tasks to retrieve.",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
         "name": "reschedule_task",
         "description": (
             "Reschedule a task and its reminder in the JARVIS database and scheduler. "
@@ -38,6 +84,17 @@ MCP_TOOLS = [
             "type": "object",
             "properties": {
                 "task_id": {"type": "integer", "description": "Database ID of the task to complete."},
+            },
+            "required": ["task_id"],
+        },
+    },
+    {
+        "name": "delete_task",
+        "description": "Permanently delete a task and its reminders from the JARVIS database after user confirmation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "integer", "description": "Database ID of the task to delete."},
             },
             "required": ["task_id"],
         },
@@ -92,7 +149,18 @@ async def mcp_endpoint(request: Request, db: Session = Depends(get_db)):
         args = params.get("arguments") or {}
         handler = VoiceSessionHandler()
 
-        if name == "reschedule_task":
+        if name == "create_task":
+            res = handler.create_task(
+                db,
+                title=args.get("title", ""),
+                due_date=args.get("due_date"),
+                due_time=args.get("due_time"),
+                description=args.get("description"),
+                timezone_name=args.get("timezone", "Asia/Kolkata"),
+            )
+        elif name == "get_tasks":
+            res = handler.get_tasks(db, filter_type=args.get("filter_type", "upcoming"))
+        elif name == "reschedule_task":
             task_id = int(args["task_id"])
             res = handler.reschedule_task(
                 db,
@@ -104,6 +172,8 @@ async def mcp_endpoint(request: Request, db: Session = Depends(get_db)):
             )
         elif name == "complete_task":
             res = handler.complete_task(db, task_id=int(args["task_id"]))
+        elif name == "delete_task":
+            res = handler.delete_task(db, task_id=int(args["task_id"]))
         elif name == "cancel_task":
             res = handler.cancel_task(db, task_id=int(args["task_id"]))
         else:

@@ -85,8 +85,8 @@ Write-Host "Started AgentRing Relay window on $RelayUrl" -ForegroundColor Green
 
 Start-Sleep -Seconds 2
 
-# 5. Start AgentRing Daemon (agentring serve --ai)
-$daemonCmd = "Set-Location '$ProjectRoot'; & '$PythonExe' -c `"import subprocess; from integrations.agentring import _build_subprocess_env, _resolve_agentring_cli; subprocess.run([_resolve_agentring_cli('agentring'), 'serve', '--ai'], env=_build_subprocess_env())`""
+# 5. Start AgentRing Daemon (agentring serve --ai with Aoede female voice & MCP tools)
+$daemonCmd = "Set-Location '$ProjectRoot'; & '$PythonExe' -c `"import subprocess; from integrations.agentring import _build_subprocess_env, _resolve_agentring_cli; subprocess.run([_resolve_agentring_cli('agentring'), 'serve', '--ai', '--voice', 'Aoede', '--mcp', 'http://127.0.0.1:8000/mcp', '--tools', 'create_task,get_tasks,reschedule_task,complete_task,delete_task,cancel_task', '--instructions', '@deploy/jarvis_persona.txt'], env=_build_subprocess_env())`""
 Start-Process powershell -ArgumentList "-NoExit", "-Command", $daemonCmd
 Write-Host "Started AgentRing Daemon (serve --ai) window" -ForegroundColor Green
 

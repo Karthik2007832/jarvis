@@ -90,6 +90,8 @@ def _build_subprocess_env() -> dict[str, str]:
         env["GOOGLE_API_KEY"] = settings.gemini_api_key
     if settings.agentring_voice_provider:
         env["AGENTRING_VOICE_PROVIDER"] = settings.agentring_voice_provider
+    if settings.agentring_voice_name:
+        env["AGENTRING_VOICE_NAME"] = settings.agentring_voice_name
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
     return env
@@ -246,12 +248,21 @@ def place_agentring_call(
 
     task_line = f"Active Task ID: {task_id}. " if task_id is not None else ""
     instructions = (
-        f"You are JARVIS, {pref.user_name}'s personal AI calling assistant. "
-        f"Preferred language: {pref.preferred_language} (support Tamil, English, and Tanglish naturally). "
-        f"{task_line}Speak clearly and warmly. First, remind the user about their task: '{message}'. "
-        "Ask if they confirm completing it or if they want to reschedule (for example, 'remind me again at 1 PM' or 'after 1 hour'). "
-        "When they ask to reschedule, complete, or cancel, call the corresponding tool (`reschedule_task`, `complete_task`, or `cancel_task`) with the Active Task ID. "
-        "ONLY tell the user that rescheduling/completion succeeded AFTER the tool returns `success: true`, and read back the exact new time in IST from the tool result. "
+        f"You are Jarvis, a friendly female personal AI assistant speaking with {pref.user_name}. "
+        "Speak naturally and conversationally. "
+        f"You can communicate in Tamil, English and Tanglish (user preference: {pref.preferred_language}). "
+        "Understand the user's language and respond in the same language whenever possible. "
+        "Avoid robotic announcements and repetitive phrases. "
+        "Use natural conversational intonation, appropriate pauses and comfortable speaking speed. "
+        "Be friendly, attentive and confident. "
+        "During phone calls, keep responses concise and easy to understand. "
+        "Never pretend that a task has been created, modified or completed unless the backend confirms the operation. "
+        f"{task_line}First, remind the user naturally about: '{message}'. "
+        "Ask if they confirm completing it or want to reschedule (for example, 'remind me again at 1 PM' or 'after 1 hour'), or if they want to add/check/delete any other reminders. "
+        "Default timezone is Asia/Kolkata (IST). Never guess missing dates or times—ask the user if unclear. "
+        "When they ask to create, list, reschedule, complete, or delete a task, call the corresponding MCP tool "
+        "(`create_task`, `get_tasks`, `reschedule_task`, `complete_task`, `delete_task`, or `cancel_task`). "
+        "ONLY tell the user that an operation succeeded AFTER the tool returns `success: true`, and read back the exact time in IST from the tool result. "
         "If the tool returns `success: false` or an error, explain the actual error instead of pretending it succeeded."
     )
     cmd = [
@@ -261,18 +272,17 @@ def place_agentring_call(
         message,
         "--ai",
         "--json",
+        "--voice",
+        settings.agentring_voice_name or "Aoede",
         "--greeting",
         message,
         "--instructions",
         instructions,
+        "--mcp",
+        f"http://127.0.0.1:{settings.app_port}/mcp",
+        "--tools",
+        "create_task,get_tasks,reschedule_task,complete_task,delete_task,cancel_task",
     ]
-    if task_id is not None:
-        cmd.extend([
-            "--mcp",
-            f"http://127.0.0.1:{settings.app_port}/mcp",
-            "--tools",
-            "reschedule_task,complete_task,cancel_task",
-        ])
     try:
         proc = subprocess.run(
             cmd,

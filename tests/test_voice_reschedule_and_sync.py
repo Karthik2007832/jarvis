@@ -271,3 +271,129 @@ def test_task_creation_12h_24h_and_invalid_time(tmp_path):
         assert bad_resp.status_code == 422
     finally:
         reset_scheduler()
+
+
+def test_mcp_voice_crud_tools_and_aoede_voice(tmp_path):
+    from zoneinfo import ZoneInfo
+    from backend.config import get_settings
+    from integrations.agentring import _build_subprocess_env
+
+    _eng, SessionMaker, override_get_db, sched = _setup_isolated_env(tmp_path)
+    try:
+        with SessionMaker() as db:
+            db.add(UserPreference(user_name="Karthik", phone_number="+919876543210", call_consent_enabled=True))
+            db.commit()
+
+        app = create_app()
+        app.dependency_overrides[get_db] = override_get_db
+        client = TestClient(app)
+
+        # 1. Verify Aoede female voice config
+        settings = get_settings()
+        assert settings.agentring_voice_name == "Aoede"
+        assert _build_subprocess_env().get("AGENTRING_VOICE_NAME") == "Aoede"
+
+        # 2. Verify tools/list exposes all 6 task management tools
+        list_resp = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        assert list_resp.status_code == 200
+        tool_names = {t["name"] for t in list_resp.json()["result"]["tools"]}
+        assert {"create_task", "get_tasks", "reschedule_task", "complete_task", "delete_task", "cancel_task"}.issubset(tool_names)
+
+        # 3. Missing due_time must fail cleanly without creating a task
+        missing_resp = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "create_task", "arguments": {"title": "Take Omega tablet", "due_date": "today"}},
+            },
+        )
+        assert missing_resp.status_code == 200
+        assert missing_resp.json()["result"]["isError"] is True
+        missing_payload = json.loads(missing_resp.json()["result"]["content"][0]["text"])
+        assert missing_payload["success"] is False
+
+        # 4. Create task via MCP (Tanglish date 'naalaiku' + 8:30 PM)
+        create_resp = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_task",
+                    "arguments": {
+                        "title": "Take Omega tablet",
+                        "description": "Night supplement",
+                        "due_date": "naalaiku",
+                        "due_time": "8:30 PM",
+                        "timezone": "Asia/Kolkata",
+                    },
+                },
+            },
+        )
+        assert create_resp.status_code == 200
+        assert create_resp.json()["result"]["isError"] is False
+        created = json.loads(create_resp.json()["result"]["content"][0]["text"])
+        assert created["success"] is True
+        task_id = created["task_id"]
+        rem_id = created["reminder_id"]
+        assert "08:30 PM IST" in created["scheduled_at_ist"]
+        assert sched.scheduler.get_job(f"reminder_{rem_id}") is not None
+
+        # 5. Verify task appears on dashboard API (/api/tasks)
+        tok = client.post("/api/auth/token", json={"api_token": settings.jarvis_api_token}).json()["access_token"]
+        headers = {"Authorization": f"Bearer {tok}"}
+        tasks_api = client.get("/api/tasks", headers=headers).json()
+        assert any(t["id"] == task_id and t["title"] == "Take Omega tablet" for t in tasks_api)
+
+        # 6. Verify get_tasks (tomorrow + upcoming + pending)
+        for ftype in ("tomorrow", "upcoming", "pending"):
+            gt_resp = client.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "get_tasks", "arguments": {"filter_type": ftype}}},
+            )
+            gt_data = json.loads(gt_resp.json()["result"]["content"][0]["text"])
+            assert gt_data["success"] is True
+            assert any(t["task_id"] == task_id for t in gt_data["tasks"])
+
+        # 7. Reschedule via MCP
+        resched_resp = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "reschedule_task", "arguments": {"task_id": task_id, "new_time_text": "tomorrow 9:15 PM"}},
+            },
+        )
+        resched_data = json.loads(resched_resp.json()["result"]["content"][0]["text"])
+        assert resched_data["success"] is True
+        assert "09:15 PM IST" in resched_data["scheduled_at_ist"]
+
+        # 8. Complete via MCP and verify get_tasks(filter_type='completed')
+        comp_resp = client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "complete_task", "arguments": {"task_id": task_id}}},
+        )
+        assert json.loads(comp_resp.json()["result"]["content"][0]["text"])["success"] is True
+        gt_comp = json.loads(
+            client.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "get_tasks", "arguments": {"filter_type": "completed"}}},
+            ).json()["result"]["content"][0]["text"]
+        )
+        assert any(t["task_id"] == task_id for t in gt_comp["tasks"])
+
+        # 9. Delete via MCP and verify removed from DB and API
+        del_resp = client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "delete_task", "arguments": {"task_id": task_id}}},
+        )
+        del_data = json.loads(del_resp.json()["result"]["content"][0]["text"])
+        assert del_data["success"] is True and del_data["deleted"] is True
+        tasks_after = client.get("/api/tasks", headers=headers).json()
+        assert not any(t["id"] == task_id for t in tasks_after)
+    finally:
+        reset_scheduler()
